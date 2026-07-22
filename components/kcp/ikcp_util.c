@@ -1,4 +1,4 @@
-#include "components/kcp/ikcp_util.h"
+#include "ikcp_util.h"
 
 #include <unistd.h>
 #include <sys/time.h>

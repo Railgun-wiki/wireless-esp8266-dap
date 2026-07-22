@@ -1,4 +1,31 @@
-menu "wireless dap config"
+menu "Wireless DAP configuration"
     config USE_WEBSOCKET_DAP
         bool "Enable the websocket dap feature"
+
+    menu "Enterprise Wi-Fi (802.1X)"
+        config WLAN_EAP_SSID
+            string "Enterprise Wi-Fi SSID (netid)"
+            default ""
+
+        config WLAN_EAP_IDENTITY
+            string "EAP outer identity"
+            default ""
+
+        config WLAN_EAP_USERNAME
+            string "PEAP/MSCHAPv2 username"
+            default ""
+
+        config WLAN_EAP_PASSWORD
+            string "PEAP/MSCHAPv2 password"
+            default ""
+
+        config WLAN_EAP_CA_CERT_EMBED
+            bool "Embed the enterprise CA certificate"
+            default n
+
+        config WLAN_EAP_CA_CERT_PATH
+            string "Path to CA PEM certificate"
+            depends on WLAN_EAP_CA_CERT_EMBED
+            default ""
+    endmenu
 endmenu

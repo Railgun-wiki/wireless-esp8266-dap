@@ -264,7 +264,7 @@ void DAP_SPI_Init()
 #elif defined CONFIG_IDF_TARGET_ESP32C3
 void DAP_SPI_Init()
 {
-    periph_ll_enable_clk_clear_rst(PERIPH_SPI2_MODULE);
+    /* GPSPI2 is clocked by the ESP-IDF SPI driver during system init. */
 
     // In esp32, the driving of GPIO should be stopped,
     // otherwise there will be issue in the spi
@@ -360,7 +360,7 @@ void DAP_SPI_Init()
 #elif defined CONFIG_IDF_TARGET_ESP32S3
 void DAP_SPI_Init()
 {
-    periph_ll_enable_clk_clear_rst(PERIPH_SPI2_MODULE);
+    /* GPSPI2 is clocked by the ESP-IDF SPI driver during system init. */
 
     // In esp32, the driving of GPIO should be stopped,
     // otherwise there will be issue in the spi
@@ -368,11 +368,11 @@ void DAP_SPI_Init()
     gpio_ll_set_level(&GPIO, GPIO_NUM_11, 0);
 
     // We will use IO_MUX to get the maximum speed.
-    gpio_ll_iomux_in(&GPIO, GPIO_NUM_12,FSPICLK_IN_IDX);
-    gpio_ll_iomux_out(&GPIO, GPIO_NUM_12, FUNC_GPIO12_FSPICLK, 0);
+    esp_rom_gpio_connect_in_signal(GPIO_NUM_12, FSPICLK_IN_IDX, false);
+    esp_rom_gpio_connect_out_signal(GPIO_NUM_12, FUNC_GPIO12_FSPICLK, false, false);
 
-    gpio_ll_iomux_in(&GPIO, GPIO_NUM_11,FSPID_IN_IDX);
-    gpio_ll_iomux_out(&GPIO, GPIO_NUM_11, FUNC_GPIO11_FSPID, 0);
+    esp_rom_gpio_connect_in_signal(GPIO_NUM_11, FSPID_IN_IDX, false);
+    esp_rom_gpio_connect_out_signal(GPIO_NUM_11, FUNC_GPIO11_FSPID, false, false);
 
     GPIO.func_out_sel_cfg[GPIO_NUM_11].oen_sel = 0;
     GPIO.func_out_sel_cfg[GPIO_NUM_12].oen_sel = 0;
@@ -499,8 +499,8 @@ __FORCEINLINE void DAP_SPI_Deinit()
 #elif defined CONFIG_IDF_TARGET_ESP32S3
 __FORCEINLINE void DAP_SPI_Deinit()
 {
-    gpio_ll_iomux_func_sel(GPIO_PIN_MUX_REG[GPIO_NUM_12], PIN_FUNC_GPIO);
-    gpio_ll_iomux_func_sel(GPIO_PIN_MUX_REG[GPIO_NUM_11], PIN_FUNC_GPIO); // MOSI
+    gpio_ll_func_sel(&GPIO, GPIO_NUM_12, PIN_FUNC_GPIO);
+    gpio_ll_func_sel(&GPIO, GPIO_NUM_11, PIN_FUNC_GPIO); // MOSI
 
     // SWCLK output
     GPIO.func_out_sel_cfg[GPIO_NUM_12].func_sel = CORE1_GPIO_OUT1_IDX;
@@ -566,7 +566,7 @@ __FORCEINLINE void DAP_SPI_Release()
  */
 __FORCEINLINE void DAP_SPI_Acquire()
 {
-    gpio_ll_iomux_func_sel(GPIO_PIN_MUX_REG[GPIO_NUM_12], FUNC_GPIO12_FSPICLK);
+    gpio_ll_func_sel(&GPIO, GPIO_NUM_12, FUNC_GPIO12_FSPICLK);
 }
 
 
@@ -576,6 +576,6 @@ __FORCEINLINE void DAP_SPI_Acquire()
  */
 __FORCEINLINE void DAP_SPI_Release()
 {
-    gpio_ll_iomux_func_sel(GPIO_PIN_MUX_REG[GPIO_NUM_12], FUNC_GPIO12_GPIO12);
+    gpio_ll_func_sel(&GPIO, GPIO_NUM_12, FUNC_GPIO12_GPIO12);
 }
 #endif

@@ -1,163 +1,147 @@
 #include "sdkconfig.h"
 
 #include <string.h>
-#include <stdint.h>
-#include <sys/param.h>
+#include <stdlib.h>
 
-#include "main/wifi_configuration.h"
-#include "main/uart_bridge.h"
+#include "main/wifi_handle.h"
 
-#include "components/DAP/include/gpio_op.h"
-
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/event_groups.h"
-#include "esp_system.h"
-#include "esp_wifi.h"
-#include "esp_event_loop.h"
+#include "esp_eap_client.h"
+#include "esp_event.h"
 #include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 
-#ifdef CONFIG_IDF_TARGET_ESP8266
-    #define PIN_LED_WIFI_STATUS 15
-#elif defined CONFIG_IDF_TARGET_ESP32
-    #define PIN_LED_WIFI_STATUS 27
-#elif defined CONFIG_IDF_TARGET_ESP32C3
-    #define PIN_LED_WIFI_STATUS 10
-#elif defined CONFIG_IDF_TARGET_ESP32S3
-    #define PIN_LED_WIFI_STATUS 4
-#else
-    #error unknown hardware
+static const char *const TAG = "wifi";
+static EventGroupHandle_t connection_events;
+static esp_timer_handle_t reconnect_timer;
+static unsigned int reconnect_attempt;
+
+#define WIFI_CONNECTED_BIT BIT0
+
+#if CONFIG_WLAN_EAP_CA_CERT_EMBED
+/* The private CA file must be named enterprise-ca.pem (see README). */
+extern const uint8_t enterprise_ca_pem_start[] asm("_binary_enterprise_ca_pem_start");
+extern const uint8_t enterprise_ca_pem_end[] asm("_binary_enterprise_ca_pem_end");
 #endif
 
-static EventGroupHandle_t wifi_event_group;
-static int ssid_index = 0;
+static bool credentials_configured(void)
+{
+    return strlen(CONFIG_WLAN_EAP_SSID) > 0 &&
+           strlen(CONFIG_WLAN_EAP_IDENTITY) > 0 &&
+           strlen(CONFIG_WLAN_EAP_USERNAME) > 0 &&
+           strlen(CONFIG_WLAN_EAP_PASSWORD) > 0;
+}
 
-const int IPV4_GOTIP_BIT = BIT0;
-#ifdef CONFIG_EXAMPLE_IPV6
-const int IPV6_GOTIP_BIT = BIT1;
-#endif
+static void reconnect_timer_callback(void *arg)
+{
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_connect());
+}
 
-static void ssid_change();
+static void schedule_reconnect(void)
+{
+    const unsigned int capped_attempt = reconnect_attempt < 5 ? reconnect_attempt++ : 5;
+    const uint64_t delay_us = (uint64_t)(1U << capped_attempt) * 1000U * 1000U;
 
-static esp_err_t event_handler(void *ctx, system_event_t *event) {
-    /* For accessing reason codes in case of disconnection */
-    system_event_info_t *info = &event->event_info;
+    ESP_LOGW(TAG, "Wi-Fi disconnected; reconnecting in %u seconds", 1U << capped_attempt);
+    (void)esp_timer_stop(reconnect_timer);
+    ESP_ERROR_CHECK(esp_timer_start_once(reconnect_timer, delay_us));
+}
 
-    switch (event->event_id) {
-    case SYSTEM_EVENT_STA_START:
-        esp_wifi_connect();
+static void wifi_event_handler(void *arg, esp_event_base_t event_base,
+                               int32_t event_id, void *event_data)
+{
+    if (event_base != WIFI_EVENT) {
+        return;
+    }
+
+    switch (event_id) {
+    case WIFI_EVENT_STA_START:
+        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_connect());
         break;
-    case SYSTEM_EVENT_STA_CONNECTED:
-#ifdef CONFIG_EXAMPLE_IPV6
-        /* enable ipv6 */
-        tcpip_adapter_create_ip6_linklocal(TCPIP_ADAPTER_IF_STA);
-#endif
+    case WIFI_EVENT_STA_DISCONNECTED:
+        xEventGroupClearBits(connection_events, WIFI_CONNECTED_BIT);
+        schedule_reconnect();
         break;
-    case SYSTEM_EVENT_STA_GOT_IP:
-        GPIO_SET_LEVEL_HIGH(PIN_LED_WIFI_STATUS);
-
-        xEventGroupSetBits(wifi_event_group, IPV4_GOTIP_BIT);
-        os_printf("SYSTEM EVENT STA GOT IP : %s\r\n", ip4addr_ntoa(&event->event_info.got_ip.ip_info.ip));
-        break;
-    case SYSTEM_EVENT_STA_DISCONNECTED:
-        GPIO_SET_LEVEL_LOW(PIN_LED_WIFI_STATUS);
-
-        os_printf("Disconnect reason : %d\r\n", (int)info->disconnected.reason);
-
-#ifdef CONFIG_IDF_TARGET_ESP8266
-        if (info->disconnected.reason == WIFI_REASON_BASIC_RATE_NOT_SUPPORT) {
-            /*Switch to 802.11 bgn mode */
-            esp_wifi_set_protocol(ESP_IF_WIFI_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
-        }
-#endif
-        ssid_change();
-        esp_wifi_connect();
-        xEventGroupClearBits(wifi_event_group, IPV4_GOTIP_BIT);
-#ifdef CONFIG_EXAMPLE_IPV6
-        xEventGroupClearBits(wifi_event_group, IPV6_GOTIP_BIT);
-#endif
-
-#if (USE_UART_BRIDGE == 1)
-        uart_bridge_close();
-#endif
-        break;
-    case SYSTEM_EVENT_AP_STA_GOT_IP6:
-#ifdef CONFIG_EXAMPLE_IPV6
-        xEventGroupSetBits(wifi_event_group, IPV6_GOTIP_BIT);
-        os_printf("SYSTEM_EVENT_STA_GOT_IP6\r\n");
-
-        char *ip6 = ip6addr_ntoa(&event->event_info.got_ip6.ip6_info.ip);
-        os_printf("IPv6: %s\r\n", ip6);
-#endif
     default:
         break;
     }
-    return ESP_OK;
 }
 
-static void ssid_change() {
-    if (ssid_index > WIFI_LIST_SIZE - 1) {
-        ssid_index = 0;
+static void ip_event_handler(void *arg, esp_event_base_t event_base,
+                             int32_t event_id, void *event_data)
+{
+    if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *event = event_data;
+        reconnect_attempt = 0;
+        xEventGroupSetBits(connection_events, WIFI_CONNECTED_BIT);
+        ESP_LOGI(TAG, "DHCP address acquired: " IPSTR, IP2STR(&event->ip_info.ip));
     }
-
-    wifi_config_t wifi_config = {
-        .sta = {
-            .ssid = "",
-            .password = "",
-        },
-    };
-
-    strcpy((char *)wifi_config.sta.ssid, wifi_list[ssid_index].ssid);
-    strcpy((char *)wifi_config.sta.password, wifi_list[ssid_index].password);
-    ssid_index++;
-    ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config));
 }
 
-static void wait_for_ip() {
-#ifdef CONFIG_EXAMPLE_IPV6
-    uint32_t bits = IPV4_GOTIP_BIT | IPV6_GOTIP_BIT;
+static void configure_eap(void)
+{
+    wifi_config_t station_config = { 0 };
+    strlcpy((char *)station_config.sta.ssid, CONFIG_WLAN_EAP_SSID,
+            sizeof(station_config.sta.ssid));
+    station_config.sta.pmf_cfg.capable = true;
+    station_config.sta.pmf_cfg.required = false;
+
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &station_config));
+    ESP_ERROR_CHECK(esp_eap_client_set_eap_methods(ESP_EAP_TYPE_PEAP));
+    ESP_ERROR_CHECK(esp_eap_client_set_identity(
+        (const unsigned char *)CONFIG_WLAN_EAP_IDENTITY, strlen(CONFIG_WLAN_EAP_IDENTITY)));
+    ESP_ERROR_CHECK(esp_eap_client_set_username(
+        (const unsigned char *)CONFIG_WLAN_EAP_USERNAME, strlen(CONFIG_WLAN_EAP_USERNAME)));
+    ESP_ERROR_CHECK(esp_eap_client_set_password(
+        (const unsigned char *)CONFIG_WLAN_EAP_PASSWORD, strlen(CONFIG_WLAN_EAP_PASSWORD)));
+
+#if CONFIG_WLAN_EAP_CA_CERT_EMBED
+    ESP_ERROR_CHECK(esp_eap_client_set_ca_cert(enterprise_ca_pem_start,
+                                                enterprise_ca_pem_end - enterprise_ca_pem_start));
 #else
-    uint32_t bits = IPV4_GOTIP_BIT;
+    ESP_LOGE(TAG, "Enterprise CA certificate is not embedded; refusing to connect insecurely");
+    abort();
 #endif
 
-    os_printf("Waiting for AP connection...\r\n");
-    xEventGroupWaitBits(wifi_event_group, bits, false, true, portMAX_DELAY);
-    os_printf("Connected to AP\r\n");
+    ESP_ERROR_CHECK(esp_wifi_sta_enterprise_enable());
 }
 
-void wifi_init(void) {
-    GPIO_FUNCTION_SET(PIN_LED_WIFI_STATUS);
-    GPIO_SET_DIRECTION_NORMAL_OUT(PIN_LED_WIFI_STATUS);
+void wifi_init(void)
+{
+    if (!credentials_configured()) {
+        ESP_LOGE(TAG, "Enterprise Wi-Fi credentials are not configured");
+        abort();
+    }
 
-    tcpip_adapter_init();
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+    connection_events = xEventGroupCreate();
+    if (connection_events == NULL) {
+        abort();
+    }
 
-#if (USE_STATIC_IP == 1)
-    tcpip_adapter_dhcpc_stop(TCPIP_ADAPTER_IF_STA);
+    const esp_timer_create_args_t reconnect_timer_args = {
+        .callback = reconnect_timer_callback,
+        .name = "wifi_reconnect",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&reconnect_timer_args, &reconnect_timer));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                                          &wifi_event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                                          &ip_event_handler, NULL, NULL));
 
-    tcpip_adapter_ip_info_t ip_info;
-
-#define MY_IP4_ADDR(...) IP4_ADDR(__VA_ARGS__)
-    MY_IP4_ADDR(&ip_info.ip, DAP_IP_ADDRESS);
-    MY_IP4_ADDR(&ip_info.gw, DAP_IP_GATEWAY);
-    MY_IP4_ADDR(&ip_info.netmask, DAP_IP_NETMASK);
-#undef MY_IP4_ADDR
-
-    tcpip_adapter_set_ip_info(TCPIP_ADAPTER_IF_STA, &ip_info);
-#endif // (USE_STATIC_IP == 1)
-
-    wifi_event_group = xEventGroupCreate();
-
-    ESP_ERROR_CHECK(esp_event_loop_init(event_handler, NULL));
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&init_config));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
-
-    // os_printf("Setting WiFi configuration SSID %s...\r\n", wifi_config.sta.ssid);
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-    ssid_change();
+    configure_eap();
     ESP_ERROR_CHECK(esp_wifi_start());
 
-
-    wait_for_ip();
+    ESP_LOGI(TAG, "Waiting for PEAP authentication and DHCP");
+    xEventGroupWaitBits(connection_events, WIFI_CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
 }

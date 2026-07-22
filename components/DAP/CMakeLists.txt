@@ -1,5 +1,5 @@
-set(COMPONENT_ADD_INCLUDEDIRS "config include $ENV{IDF_PATH}/components/esp_ringbuf/include/ $ENV{IDF_PATH}/components/")
-set(COMPONENT_SRCS
+idf_component_register(
+    SRCS
     "./source/DAP.c"
     "./source/DAP_vendor.c"
     "./source/JTAG_DP.c"
@@ -8,6 +8,7 @@ set(COMPONENT_SRCS
     "./source/spi_op.c"
     "./source/spi_switch.c"
     "./source/dap_utility.c"
-    "./source/swd_host.c")
-
-register_component()
+    "./source/swd_host.c"
+    INCLUDE_DIRS "config" "include" "../.."
+    REQUIRES driver esp_hal_clock esp_hw_support freertos hal
+)

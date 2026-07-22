@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 
 #include "main/usbip_server.h"
@@ -40,13 +41,37 @@ static void handle_unlink(usbip_stage2_header *header);
 // unlink helper function
 static void send_stage2_unlink(usbip_stage2_header *req_header);
 
+static int recv_exact(int socket, void *buffer, size_t length)
+{
+    uint8_t *cursor = buffer;
+    while (length > 0) {
+        const int received = recv(socket, cursor, length, 0);
+        if (received <= 0) {
+            return received;
+        }
+        cursor += received;
+        length -= received;
+    }
+    return 0;
+}
+
 int usbip_network_send(int s, const void *dataptr, size_t size, int flags) {
 #if (USE_KCP == 1)
     return kcp_network_send(dataptr, size);
 #elif (USE_TCP_NETCONN == 1)
     return tcp_netconn_send(dataptr, size);
 #else // BSD style
-    return send(s, dataptr, size, flags);
+    const uint8_t *cursor = dataptr;
+    size_t remaining = size;
+    while (remaining > 0) {
+        const int sent = send(s, cursor, remaining, flags);
+        if (sent <= 0) {
+            return sent;
+        }
+        cursor += sent;
+        remaining -= sent;
+    }
+    return (int)size;
 #endif
 }
 
@@ -97,7 +122,7 @@ static void handle_device_attach(uint8_t *buffer, uint32_t length)
     os_printf("Handling dev attach request...\r\n");
 
     //char bus[USBIP_BUSID_SIZE];
-    if (length < sizeof(USBIP_BUSID_SIZE))
+    if (length < sizeof(usbip_stage1_header) + USBIP_BUSID_SIZE)
     {
         os_printf("handle device attach failed!\r\n");
         return;
@@ -197,27 +222,25 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
     while (1) {
         // header
         data = base;
-        sz = 48; // for USBIP_CMD_SUBMIT/USBIP_CMD_UNLINK
-        do {
-            ret = recv(kSock, data, sz, 0);
-            if (ret <= 0)
-                goto out;
-            sz -= ret;
-            data += ret;
-        } while (sz > 0);
+        sz = sizeof(usbip_stage2_header);
+        ret = recv_exact(kSock, data, sz);
+        if (ret != 0)
+            goto out;
 
         command = ntohl(header->base.command);
         dir = ntohl(header->base.direction);
         ep = ntohl(header->base.ep);
         may_has_data = (command == USBIP_STAGE2_REQ_SUBMIT && dir == USBIP_DIR_OUT);
         sz = may_has_data ? ntohl(header->u.cmd_submit.data_length) : 0;
-
-        while (sz) {
-                ret = recv(kSock, data, sz, 0);
-                if (ret <= 0)
-                    goto out;
-                sz -= ret;
-                data += ret;
+        if (sz < 0 || (uint32_t)sz > length - sizeof(usbip_stage2_header)) {
+            os_printf("USB/IP transfer too large: %d\\r\\n", sz);
+            ret = -1;
+            goto out;
+        }
+        if (sz > 0) {
+            ret = recv_exact(kSock, data, sz);
+            if (ret != 0)
+                goto out;
         }
 
         if (likely(command == USBIP_STAGE2_REQ_SUBMIT)) {
@@ -264,13 +287,9 @@ int usbip_worker(uint8_t *base, uint32_t length, enum usbip_server_state_t *stat
     if (*state == WAIT_DEVLIST) {
         data = base + 4;
         sz = 8 - pre_read_sz;
-        do {
-            ret = recv(kSock, data, sz, 0);
-            if (ret <= 0)
-                return ret;
-            sz -= ret;
-            data += ret;
-        } while (sz > 0);
+        ret = recv_exact(kSock, data, sz);
+        if (ret != 0)
+            return ret;
 
         ret = attach(base, 8);
         if (ret)
@@ -283,13 +302,9 @@ int usbip_worker(uint8_t *base, uint32_t length, enum usbip_server_state_t *stat
     // OP_REQ_IMPORT
     data = base + pre_read_sz;
     sz = 40 - pre_read_sz;
-    do {
-        ret = recv(kSock, data, sz, 0);
-        if (ret <= 0)
-            return ret;
-        sz -= ret;
-        data += ret;
-    } while (sz > 0);
+    ret = recv_exact(kSock, data, sz);
+    if (ret != 0)
+        return ret;
 
     ret = attach(base, 40);
     if (ret)

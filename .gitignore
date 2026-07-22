@@ -3,4 +3,9 @@ build/
 tmp/
 .history/
 sdkconfig.old
+certs/*.pem
 .cache/
+.pio/
+managed_components/
+sdkconfig.esp32s3
+sdkconfig.esp32s3_n16r8

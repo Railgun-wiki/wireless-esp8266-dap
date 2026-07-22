@@ -278,32 +278,26 @@ python ./idf.py -p /dev/ttyS5 flash
 </details>
 
 
-<details>
-<summary>ESP32/ESP32C3</summary>
+### ESP32-S3 N16R8 (PlatformIO)
 
-1. Get esp-idf
-
-    For now, please use esp-idf v4.4.2 : https://github.com/espressif/esp-idf/releases/tag/v4.4.2
-
-2. Build & Flash
-
-    Build with ESP-IDF build system.
-    More information can be found at the following link: [Build System](https://docs.espressif.com/projects/esp-idf/en/latest/api-guides/build-system.html "Build System")
-
-The following example shows a possible way to build:
+The supported target is `ESP32-S3-WROOM-N16R8`: 16 MB **Quad** Flash and 8 MB
+**Octal** PSRAM. The project pins PlatformIO `espressif32@7.0.1` / ESP-IDF 6.0.1;
+it does not use OPI Flash and must not have its Flash eFuse changed.
 
 ```bash
-# Set build target
-idf.py set-target esp32
 # Build
-idf.py build
+pio run -e esp32s3_n16r8
 # Flash
-idf.py -p /dev/ttyS5 flash
+pio run -e esp32s3_n16r8 -t upload --upload-port /dev/ttyACM0
+# Configure private Enterprise Wi-Fi values
+pio run -e esp32s3_n16r8 -t menuconfig
 ```
 
-> The `idf.py` in the project root directory is only applicable to the old ESP8266 target. Don't use it in ESP32.
-
-</details>
+In `Wireless DAP configuration > Enterprise Wi-Fi (802.1X)`, set the SSID
+(netid), outer identity, username, and password. Copy the RADIUS server CA PEM
+to `certs/enterprise-ca.pem`, enable **Embed the enterprise CA certificate**,
+and set its path to that file. The PEM is ignored by Git. The firmware refuses
+to connect without a CA certificate and obtains its IPv4 address through DHCP.
 
 
 > We also provided sample firmware for quick evaluation. See [Releases](https://github.com/windowsair/wireless-esp8266-dap/releases)
@@ -316,7 +310,9 @@ idf.py -p /dev/ttyS5 flash
 - Windows: [usbip-win](https://github.com/cezanne/usbip-win) .
 - Linux: Distributed as part of the Linux kernel, but we have not yet tested on Linux platform, and the following instructions are all under Windows platform.
 
-2. Start ESP chip and connect it to the device to be debugged
+2. Start the ESP32-S3 and wait for PEAP/MSCHAPv2 authentication plus DHCP. The
+   USB/IP service starts only after the address is acquired. It is reachable by
+   every host on the same network and permits one active debugger connection.
 
 3. Connect it with usbip:
 
@@ -525,4 +521,3 @@ Credits to the following project, people and organizations:
 ## License
 
 [MIT LICENSE](LICENSE)
-

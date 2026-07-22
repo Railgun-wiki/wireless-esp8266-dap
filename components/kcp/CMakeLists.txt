@@ -1,6 +1,4 @@
-set(COMPONENT_ADD_INCLUDEDIRS ".")
-set(COMPONENT_SRCS "./ikcp.c ./ikcp_util.c")
-
-
-
-register_component()
+idf_component_register(
+    SRCS "ikcp.c" "ikcp_util.c"
+    INCLUDE_DIRS "."
+)

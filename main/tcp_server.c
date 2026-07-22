@@ -23,7 +23,6 @@
 #include "freertos/event_groups.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
-#include "esp_event_loop.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 
@@ -85,6 +84,7 @@ void tcp_server_task(void *pvParameters)
         if (err != 0)
         {
             os_printf("Socket unable to bind: errno %d\r\n", errno);
+            close(listen_sock);
             break;
         }
         os_printf("Socket binded\r\n");
@@ -93,6 +93,7 @@ void tcp_server_task(void *pvParameters)
         if (err != 0)
         {
             os_printf("Error occured during listen: errno %d\r\n", errno);
+            close(listen_sock);
             break;
         }
         os_printf("Socket listening\r\n");
@@ -152,6 +153,7 @@ cleanup:
                 os_printf("Shutting down socket and restarting...\r\n");
                 //shutdown(kSock, 0);
                 close(kSock);
+                kSock = -1;
 
                 // Restart DAP Handle
                 el_process_buffer_free();

@@ -265,32 +265,25 @@ python ./idf.py -p /dev/ttyS5 flash
 </details>
 
 
-<details>
-<summary>ESP32/ESP32C3</summary>
+### ESP32-S3 N16R8（PlatformIO）
 
-1. 获取esp-idf
-
-    目前，请考虑使用esp-idf v4.4.2： https://github.com/espressif/esp-idf/releases/tag/v4.4.2
-
-2. 编译和烧写
-
-    使用ESP-IDF编译系统进行构建。
-    更多的信息，请见：[Build System](https://docs.espressif.com/projects/esp-idf/en/latest/api-guides/build-system.html "Build System")
-
-
-下面例子展示了在Windows上完成这些任务的一种可行方法：
+支持的目标为 `ESP32-S3-WROOM-N16R8`：16 MB **Quad Flash** 与 8 MB
+**Octal PSRAM**。项目锁定 PlatformIO `espressif32@7.0.1` / ESP-IDF 6.0.1；
+不使用 OPI Flash，也不得修改 Flash eFuse。
 
 ```bash
 # 编译
-idf.py build
+pio run -e esp32s3_n16r8
 # 烧写
-idf.py -p /dev/ttyS5 flash
+pio run -e esp32s3_n16r8 -t upload --upload-port /dev/ttyACM0
+# 配置私有企业 Wi-Fi 参数
+pio run -e esp32s3_n16r8 -t menuconfig
 ```
 
-
-> 位于项目根目录的`idf.py`脚本仅适用于较老的ESP8266设备，请不要在ESP32设备上使用。
-
-</details>
+在 `Wireless DAP configuration > Enterprise Wi-Fi (802.1X)` 中填写 SSID
+（netid）、外层 identity、用户名和密码。将 RADIUS 服务器 CA PEM 复制到
+`certs/enterprise-ca.pem`，启用 **Embed the enterprise CA certificate**，并将
+路径设为该文件。PEM 已被 Git 忽略；未提供 CA 时固件会拒绝连接，IPv4 地址由 DHCP 获取。
 
 
 > 我们还提供了预编译固件用于快速评估。详见 [Releases](https://github.com/windowsair/wireless-esp8266-dap/releases)
@@ -305,7 +298,8 @@ idf.py -p /dev/ttyS5 flash
 - Windows: [usbip-win](https://github.com/cezanne/usbip-win)。
 - Linux：USBIP作为Linux内核的一部分发布，但我们还没有在Linux平台上测试，下面的说明都是在Windows平台下的。
 
-2. 启动ESP8266并且把ESP8266连接到同一个WIFI下。
+2. 启动 ESP32-S3，等待 PEAP/MSCHAPv2 认证和 DHCP 完成。获取地址后才会启动
+   USB/IP 服务；同一网络内任意主机均可访问，但同一时间只允许一个调试器连接。
 
 3. 通过USBIP连接ESP8266：
 
