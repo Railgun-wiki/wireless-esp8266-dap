@@ -41,6 +41,15 @@ menu "Wireless DAP configuration"
         bool "Start ESPTouch SmartConfig after all configured networks reject authentication"
         default y
 
+    config WLAN_CONNECT_RETRY_COUNT
+        int "Retries per configured network before switching"
+        range 0 10
+        default 2
+        help
+            Number of reconnect attempts after the initial connection attempt.
+            Authentication failures are retried this many times before the
+            next configured network is tried.
+
     menu "RGB status LED"
         config RGB_STATUS_LED
             bool "Enable WS2812 status LED"

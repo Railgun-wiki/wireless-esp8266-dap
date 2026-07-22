@@ -59,7 +59,7 @@ For Keil users, we now also support [elaphureLink](https://github.com/windowsair
 
 The default connected WIFI SSID is `DAP` or `OTA` , password `12345678`
 
-The ESP32-S3 tries the configured WPA2-PSK network first, then the PEAP/MSCHAPv2 network. ESPTouch SmartConfig starts only after every configured network explicitly rejects authentication; ordinary Wi-Fi drops retry the current network.
+The ESP32-S3 tries the configured WPA2-PSK network first, then the PEAP/MSCHAPv2 network. Each candidate receives two retries after its initial attempt. ESPTouch SmartConfig starts only after every configured network explicitly rejects authentication; unavailable networks rotate through the candidates without entering provisioning.
 
 You can also specify your IP in the above file (We recommend using the static address binding feature of the router).
 

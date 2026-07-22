@@ -46,8 +46,10 @@ static const char *MDNS_TAG = "server_common";
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define DAP_TASK_AFFINITY 1
+#define TCP_TASK_AFFINITY 0
 #else
 #define DAP_TASK_AFFINITY 0
+#define TCP_TASK_AFFINITY 0
 #endif
 
 void mdns_setup() {
@@ -125,10 +127,10 @@ void app_main() {
 
     // Specify the usbip server task
 #if (USE_TCP_NETCONN == 1)
-    xTaskCreatePinnedToCore(tcp_netconn_task, "tcp_server", 4096, NULL, 14, NULL, DAP_TASK_AFFINITY);
+    xTaskCreatePinnedToCore(tcp_netconn_task, "tcp_server", 4096, NULL, 14, NULL, TCP_TASK_AFFINITY);
 #else // BSD style
     xTaskCreatePinnedToCore(tcp_server_task, "tcp_server", 4096, NULL, 14, NULL,
-                            DAP_TASK_AFFINITY);
+                            TCP_TASK_AFFINITY);
 #endif
 
     // DAP handle task

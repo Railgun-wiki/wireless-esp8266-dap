@@ -20,6 +20,8 @@ static const char *const TAG = "wifi";
 static EventGroupHandle_t connection_events;
 static esp_timer_handle_t reconnect_timer;
 static unsigned int network_index;
+static unsigned int connection_retries;
+static uint32_t authentication_failed_networks;
 static bool smartconfig_started;
 
 #define WIFI_CONNECTED_BIT BIT0
@@ -48,6 +50,30 @@ static unsigned int configured_network_count(void)
 static const char *current_network_name(void)
 {
     return psk_configured() && network_index == 0 ? CONFIG_WLAN_PSK_SSID : CONFIG_WLAN_EAP_SSID;
+}
+
+static bool current_network_is_psk(void)
+{
+    return psk_configured() && network_index == 0;
+}
+
+static bool all_networks_rejected_authentication(void)
+{
+    const unsigned int count = configured_network_count();
+    const uint32_t configured_mask = (1U << count) - 1U;
+    return (authentication_failed_networks & configured_mask) == configured_mask;
+}
+
+static void select_next_available_network(void)
+{
+    const unsigned int count = configured_network_count();
+    for (unsigned int offset = 1; offset <= count; ++offset) {
+        const unsigned int candidate = (network_index + offset) % count;
+        if ((authentication_failed_networks & (1U << candidate)) == 0) {
+            network_index = candidate;
+            return;
+        }
+    }
 }
 
 static const char *disconnect_reason_name(wifi_err_reason_t reason)
@@ -106,7 +132,7 @@ static void configure_current_network(void)
 {
     ESP_LOGI(TAG, "Wi-Fi candidate %u/%u: SSID '%s'", network_index + 1,
              configured_network_count(), current_network_name());
-    if (psk_configured() && network_index == 0) {
+    if (current_network_is_psk()) {
         configure_psk();
     } else {
         configure_eap();
@@ -130,7 +156,8 @@ static void start_smartconfig(void)
 
 static void reconnect_timer_callback(void *arg)
 {
-    ESP_LOGI(TAG, "Retrying SSID '%s'", current_network_name());
+    ESP_LOGI(TAG, "Connecting to SSID '%s' (retry %u/%u)", current_network_name(),
+             connection_retries, CONFIG_WLAN_CONNECT_RETRY_COUNT);
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_connect());
 }
 
@@ -152,7 +179,7 @@ static bool is_authentication_failure(wifi_err_reason_t reason)
 static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
     if (event_id == WIFI_EVENT_STA_START && configured_network_count() > 0) {
-        ESP_LOGI(TAG, "Wi-Fi station started; connecting to SSID '%s'", current_network_name());
+        ESP_LOGI(TAG, "Wi-Fi station started; connecting to SSID '%s' (initial attempt)", current_network_name());
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_connect());
     } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *event = event_data;
@@ -160,16 +187,28 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
         if (smartconfig_started) return;
         ESP_LOGW(TAG, "SSID '%s' disconnected: %s (reason %d)", current_network_name(),
                  disconnect_reason_name(event->reason), event->reason);
-        if (!is_authentication_failure(event->reason)) {
-            ESP_LOGI(TAG, "Keeping current network after a non-authentication disconnect");
+        if (connection_retries < CONFIG_WLAN_CONNECT_RETRY_COUNT) {
+            ++connection_retries;
+            ESP_LOGI(TAG, "Retrying current network before switching candidates");
             schedule_reconnect();
-        } else if (++network_index < configured_network_count()) {
-            ESP_LOGW(TAG, "Authentication failed; trying the next configured network");
+        } else if (is_authentication_failure(event->reason)) {
+            authentication_failed_networks |= (1U << network_index);
+            connection_retries = 0;
+            if (all_networks_rejected_authentication()) {
+                ESP_LOGW(TAG, "All configured networks rejected authentication");
+                start_smartconfig();
+                return;
+            }
+            select_next_available_network();
+            ESP_LOGW(TAG, "Authentication remained rejected; trying the next configured network");
             configure_current_network();
             schedule_reconnect();
         } else {
-            ESP_LOGW(TAG, "All configured networks rejected authentication");
-            start_smartconfig();
+            connection_retries = 0;
+            select_next_available_network();
+            ESP_LOGW(TAG, "Connection remained unavailable; rotating candidates without SmartConfig");
+            configure_current_network();
+            schedule_reconnect();
         }
     }
 }
@@ -178,6 +217,7 @@ static void ip_event_handler(void *arg, esp_event_base_t event_base, int32_t eve
 {
     const ip_event_got_ip_t *event = event_data;
     rgb_led_set(0, 32, 0);
+    connection_retries = 0;
     xEventGroupSetBits(connection_events, WIFI_CONNECTED_BIT);
     ESP_LOGI(TAG, "DHCP address acquired: " IPSTR, IP2STR(&event->ip_info.ip));
 }
