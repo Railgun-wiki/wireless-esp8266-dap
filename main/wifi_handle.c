@@ -45,6 +45,31 @@ static unsigned int configured_network_count(void)
     return (psk_configured() ? 1U : 0U) + (eap_configured() ? 1U : 0U);
 }
 
+static const char *current_network_name(void)
+{
+    return psk_configured() && network_index == 0 ? CONFIG_WLAN_PSK_SSID : CONFIG_WLAN_EAP_SSID;
+}
+
+static const char *disconnect_reason_name(wifi_err_reason_t reason)
+{
+    switch (reason) {
+    case WIFI_REASON_AUTH_FAIL:
+        return "authentication rejected";
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+        return "WPA 4-way handshake timeout";
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+        return "WPA handshake timeout";
+    case WIFI_REASON_802_1X_AUTH_FAILED:
+        return "802.1X authentication rejected";
+    case WIFI_REASON_NO_AP_FOUND:
+        return "access point not found";
+    case WIFI_REASON_BEACON_TIMEOUT:
+        return "beacon timeout";
+    default:
+        return "other/disconnect";
+    }
+}
+
 static void configure_psk(void)
 {
     wifi_config_t config = { 0 };
@@ -79,6 +104,8 @@ static void configure_eap(void)
 
 static void configure_current_network(void)
 {
+    ESP_LOGI(TAG, "Wi-Fi candidate %u/%u: SSID '%s'", network_index + 1,
+             configured_network_count(), current_network_name());
     if (psk_configured() && network_index == 0) {
         configure_psk();
     } else {
@@ -92,7 +119,7 @@ static void start_smartconfig(void)
     if (!smartconfig_started) {
         smartconfig_started = true;
         rgb_led_set(0, 0, 32);
-        ESP_LOGW(TAG, "Configured networks failed; starting ESPTouch SmartConfig");
+        ESP_LOGW(TAG, "All credentials were rejected; starting ESPTouch SmartConfig");
         ESP_ERROR_CHECK(esp_smartconfig_set_type(SC_TYPE_ESPTOUCH));
         ESP_ERROR_CHECK(esp_smartconfig_start(&(smartconfig_start_config_t)SMARTCONFIG_START_CONFIG_DEFAULT()));
     }
@@ -103,6 +130,7 @@ static void start_smartconfig(void)
 
 static void reconnect_timer_callback(void *arg)
 {
+    ESP_LOGI(TAG, "Retrying SSID '%s'", current_network_name());
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_connect());
 }
 
@@ -124,20 +152,23 @@ static bool is_authentication_failure(wifi_err_reason_t reason)
 static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
     if (event_id == WIFI_EVENT_STA_START && configured_network_count() > 0) {
+        ESP_LOGI(TAG, "Wi-Fi station started; connecting to SSID '%s'", current_network_name());
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_connect());
     } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *event = event_data;
         xEventGroupClearBits(connection_events, WIFI_CONNECTED_BIT);
         if (smartconfig_started) return;
+        ESP_LOGW(TAG, "SSID '%s' disconnected: %s (reason %d)", current_network_name(),
+                 disconnect_reason_name(event->reason), event->reason);
         if (!is_authentication_failure(event->reason)) {
-            ESP_LOGW(TAG, "Wi-Fi disconnected (reason %d); retrying current network", event->reason);
+            ESP_LOGI(TAG, "Keeping current network after a non-authentication disconnect");
             schedule_reconnect();
         } else if (++network_index < configured_network_count()) {
-            ESP_LOGW(TAG, "Wi-Fi authentication failed (reason %d); trying next configured network", event->reason);
+            ESP_LOGW(TAG, "Authentication failed; trying the next configured network");
             configure_current_network();
             schedule_reconnect();
         } else {
-            ESP_LOGW(TAG, "All configured networks rejected authentication (reason %d)", event->reason);
+            ESP_LOGW(TAG, "All configured networks rejected authentication");
             start_smartconfig();
         }
     }
@@ -159,6 +190,7 @@ static void smartconfig_event_handler(void *arg, esp_event_base_t base, int32_t 
     memcpy(config.sta.ssid, event->ssid, sizeof(config.sta.ssid));
     memcpy(config.sta.password, event->password, sizeof(config.sta.password));
     ESP_ERROR_CHECK(esp_smartconfig_stop());
+    ESP_LOGI(TAG, "SmartConfig received a Wi-Fi configuration; attempting connection");
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_sta_enterprise_disable());
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
     ESP_ERROR_CHECK(esp_wifi_connect());
@@ -173,6 +205,8 @@ void wifi_init(void)
     if (connection_events == NULL) abort();
     rgb_led_init();
     rgb_led_set(32, 16, 0);
+
+    ESP_LOGI(TAG, "Wi-Fi diagnostics enabled on UART0 at 115200 baud");
 
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, ip_event_handler, NULL, NULL));
