@@ -283,7 +283,11 @@ pio run -e esp32s3_n16r8 -t menuconfig
 在 `Wireless DAP configuration > Enterprise Wi-Fi (802.1X)` 中填写 SSID
 （netid）、外层 identity、用户名和密码。将 RADIUS 服务器 CA PEM 复制到
 `certs/enterprise-ca.pem`，启用 **Embed the enterprise CA certificate**，并将
-路径设为该文件。PEM 已被 Git 忽略；未提供 CA 时固件会拒绝连接，IPv4 地址由 DHCP 获取。
+路径设为该文件。PEM 已被 Git 忽略；未提供 CA 时不校验服务器证书，IPv4 地址由 DHCP 获取。
+
+连接优先级为 WPA2-PSK、PEAP/MSCHAPv2。仅当全部已配置网络均认证失败时才启动
+ESPTouch SmartConfig。默认 GPIO48 支持一颗 WS2812 状态灯：连接中为黄、获得 DHCP
+地址为绿、SmartConfig 模式为蓝；可在 menuconfig 中禁用或修改 GPIO。
 
 
 > 我们还提供了预编译固件用于快速评估。详见 [Releases](https://github.com/windowsair/wireless-esp8266-dap/releases)

@@ -3,12 +3,14 @@
 #include <string.h>
 #include <stdlib.h>
 
+#include "main/rgb_led.h"
 #include "main/wifi_handle.h"
 
 #include "esp_eap_client.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_smartconfig.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -17,22 +19,86 @@
 static const char *const TAG = "wifi";
 static EventGroupHandle_t connection_events;
 static esp_timer_handle_t reconnect_timer;
-static unsigned int reconnect_attempt;
+static unsigned int network_index;
+static bool smartconfig_started;
 
 #define WIFI_CONNECTED_BIT BIT0
 
 #if CONFIG_WLAN_EAP_CA_CERT_EMBED
-/* The private CA file must be named enterprise-ca.pem (see README). */
 extern const uint8_t enterprise_ca_pem_start[] asm("_binary_enterprise_ca_pem_start");
 extern const uint8_t enterprise_ca_pem_end[] asm("_binary_enterprise_ca_pem_end");
 #endif
 
-static bool credentials_configured(void)
+static bool psk_configured(void)
 {
-    return strlen(CONFIG_WLAN_EAP_SSID) > 0 &&
-           strlen(CONFIG_WLAN_EAP_IDENTITY) > 0 &&
-           strlen(CONFIG_WLAN_EAP_USERNAME) > 0 &&
-           strlen(CONFIG_WLAN_EAP_PASSWORD) > 0;
+    return strlen(CONFIG_WLAN_PSK_SSID) > 0 && strlen(CONFIG_WLAN_PSK_PASSWORD) > 0;
+}
+
+static bool eap_configured(void)
+{
+    return strlen(CONFIG_WLAN_EAP_SSID) > 0 && strlen(CONFIG_WLAN_EAP_IDENTITY) > 0 &&
+           strlen(CONFIG_WLAN_EAP_USERNAME) > 0 && strlen(CONFIG_WLAN_EAP_PASSWORD) > 0;
+}
+
+static unsigned int configured_network_count(void)
+{
+    return (psk_configured() ? 1U : 0U) + (eap_configured() ? 1U : 0U);
+}
+
+static void configure_psk(void)
+{
+    wifi_config_t config = { 0 };
+    strlcpy((char *)config.sta.ssid, CONFIG_WLAN_PSK_SSID, sizeof(config.sta.ssid));
+    strlcpy((char *)config.sta.password, CONFIG_WLAN_PSK_PASSWORD, sizeof(config.sta.password));
+    config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_sta_enterprise_disable());
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
+}
+
+static void configure_eap(void)
+{
+    wifi_config_t config = { 0 };
+    strlcpy((char *)config.sta.ssid, CONFIG_WLAN_EAP_SSID, sizeof(config.sta.ssid));
+    config.sta.pmf_cfg.capable = true;
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
+    ESP_ERROR_CHECK(esp_eap_client_set_eap_methods(ESP_EAP_TYPE_PEAP));
+    ESP_ERROR_CHECK(esp_eap_client_set_identity((const unsigned char *)CONFIG_WLAN_EAP_IDENTITY,
+                                                 strlen(CONFIG_WLAN_EAP_IDENTITY)));
+    ESP_ERROR_CHECK(esp_eap_client_set_username((const unsigned char *)CONFIG_WLAN_EAP_USERNAME,
+                                                 strlen(CONFIG_WLAN_EAP_USERNAME)));
+    ESP_ERROR_CHECK(esp_eap_client_set_password((const unsigned char *)CONFIG_WLAN_EAP_PASSWORD,
+                                                 strlen(CONFIG_WLAN_EAP_PASSWORD)));
+#if CONFIG_WLAN_EAP_CA_CERT_EMBED
+    ESP_ERROR_CHECK(esp_eap_client_set_ca_cert(enterprise_ca_pem_start,
+                                                enterprise_ca_pem_end - enterprise_ca_pem_start));
+#else
+    ESP_LOGW(TAG, "No CA certificate configured; EAP server certificate is not validated");
+#endif
+    ESP_ERROR_CHECK(esp_wifi_sta_enterprise_enable());
+}
+
+static void configure_current_network(void)
+{
+    if (psk_configured() && network_index == 0) {
+        configure_psk();
+    } else {
+        configure_eap();
+    }
+}
+
+static void start_smartconfig(void)
+{
+#if CONFIG_WLAN_SMARTCONFIG_FALLBACK
+    if (!smartconfig_started) {
+        smartconfig_started = true;
+        rgb_led_set(0, 0, 32);
+        ESP_LOGW(TAG, "Configured networks failed; starting ESPTouch SmartConfig");
+        ESP_ERROR_CHECK(esp_smartconfig_set_type(SC_TYPE_ESPTOUCH));
+        ESP_ERROR_CHECK(esp_smartconfig_start(&(smartconfig_start_config_t)SMARTCONFIG_START_CONFIG_DEFAULT()));
+    }
+#else
+    ESP_LOGE(TAG, "All configured networks failed and SmartConfig is disabled");
+#endif
 }
 
 static void reconnect_timer_callback(void *arg)
@@ -42,106 +108,70 @@ static void reconnect_timer_callback(void *arg)
 
 static void schedule_reconnect(void)
 {
-    const unsigned int capped_attempt = reconnect_attempt < 5 ? reconnect_attempt++ : 5;
-    const uint64_t delay_us = (uint64_t)(1U << capped_attempt) * 1000U * 1000U;
-
-    ESP_LOGW(TAG, "Wi-Fi disconnected; reconnecting in %u seconds", 1U << capped_attempt);
+    rgb_led_set(32, 16, 0);
     (void)esp_timer_stop(reconnect_timer);
-    ESP_ERROR_CHECK(esp_timer_start_once(reconnect_timer, delay_us));
+    ESP_ERROR_CHECK(esp_timer_start_once(reconnect_timer, 1000U * 1000U));
 }
 
-static void wifi_event_handler(void *arg, esp_event_base_t event_base,
-                               int32_t event_id, void *event_data)
+static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
-    if (event_base != WIFI_EVENT) {
-        return;
-    }
-
-    switch (event_id) {
-    case WIFI_EVENT_STA_START:
+    if (event_id == WIFI_EVENT_STA_START && configured_network_count() > 0) {
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_connect());
-        break;
-    case WIFI_EVENT_STA_DISCONNECTED:
+    } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(connection_events, WIFI_CONNECTED_BIT);
-        schedule_reconnect();
-        break;
-    default:
-        break;
+        if (smartconfig_started) return;
+        if (++network_index < configured_network_count()) {
+            configure_current_network();
+            schedule_reconnect();
+        } else {
+            start_smartconfig();
+        }
     }
 }
 
-static void ip_event_handler(void *arg, esp_event_base_t event_base,
-                             int32_t event_id, void *event_data)
+static void ip_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
-    if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
-        const ip_event_got_ip_t *event = event_data;
-        reconnect_attempt = 0;
-        xEventGroupSetBits(connection_events, WIFI_CONNECTED_BIT);
-        ESP_LOGI(TAG, "DHCP address acquired: " IPSTR, IP2STR(&event->ip_info.ip));
-    }
+    const ip_event_got_ip_t *event = event_data;
+    rgb_led_set(0, 32, 0);
+    xEventGroupSetBits(connection_events, WIFI_CONNECTED_BIT);
+    ESP_LOGI(TAG, "DHCP address acquired: " IPSTR, IP2STR(&event->ip_info.ip));
 }
 
-static void configure_eap(void)
+static void smartconfig_event_handler(void *arg, esp_event_base_t base, int32_t event_id, void *event_data)
 {
-    wifi_config_t station_config = { 0 };
-    strlcpy((char *)station_config.sta.ssid, CONFIG_WLAN_EAP_SSID,
-            sizeof(station_config.sta.ssid));
-    station_config.sta.pmf_cfg.capable = true;
-    station_config.sta.pmf_cfg.required = false;
-
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &station_config));
-    ESP_ERROR_CHECK(esp_eap_client_set_eap_methods(ESP_EAP_TYPE_PEAP));
-    ESP_ERROR_CHECK(esp_eap_client_set_identity(
-        (const unsigned char *)CONFIG_WLAN_EAP_IDENTITY, strlen(CONFIG_WLAN_EAP_IDENTITY)));
-    ESP_ERROR_CHECK(esp_eap_client_set_username(
-        (const unsigned char *)CONFIG_WLAN_EAP_USERNAME, strlen(CONFIG_WLAN_EAP_USERNAME)));
-    ESP_ERROR_CHECK(esp_eap_client_set_password(
-        (const unsigned char *)CONFIG_WLAN_EAP_PASSWORD, strlen(CONFIG_WLAN_EAP_PASSWORD)));
-
-#if CONFIG_WLAN_EAP_CA_CERT_EMBED
-    ESP_ERROR_CHECK(esp_eap_client_set_ca_cert(enterprise_ca_pem_start,
-                                                enterprise_ca_pem_end - enterprise_ca_pem_start));
-#else
-    ESP_LOGE(TAG, "Enterprise CA certificate is not embedded; refusing to connect insecurely");
-    abort();
-#endif
-
-    ESP_ERROR_CHECK(esp_wifi_sta_enterprise_enable());
+    if (event_id != SC_EVENT_GOT_SSID_PSWD) return;
+    const smartconfig_event_got_ssid_pswd_t *event = event_data;
+    wifi_config_t config = { 0 };
+    memcpy(config.sta.ssid, event->ssid, sizeof(config.sta.ssid));
+    memcpy(config.sta.password, event->password, sizeof(config.sta.password));
+    ESP_ERROR_CHECK(esp_smartconfig_stop());
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_sta_enterprise_disable());
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
+    ESP_ERROR_CHECK(esp_wifi_connect());
 }
 
 void wifi_init(void)
 {
-    if (!credentials_configured()) {
-        ESP_LOGE(TAG, "Enterprise Wi-Fi credentials are not configured");
-        abort();
-    }
-
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
     connection_events = xEventGroupCreate();
-    if (connection_events == NULL) {
-        abort();
-    }
+    if (connection_events == NULL) abort();
+    rgb_led_init();
+    rgb_led_set(32, 16, 0);
 
-    const esp_timer_create_args_t reconnect_timer_args = {
-        .callback = reconnect_timer_callback,
-        .name = "wifi_reconnect",
-    };
-    ESP_ERROR_CHECK(esp_timer_create(&reconnect_timer_args, &reconnect_timer));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
-                                                          &wifi_event_handler, NULL, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
-                                                          &ip_event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, ip_event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(SC_EVENT, ESP_EVENT_ANY_ID, smartconfig_event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_timer_create(&(esp_timer_create_args_t){ .callback = reconnect_timer_callback, .name = "wifi_reconnect" }, &reconnect_timer));
 
     wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init_config));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-    configure_eap();
+    if (configured_network_count() > 0) configure_current_network();
     ESP_ERROR_CHECK(esp_wifi_start());
-
-    ESP_LOGI(TAG, "Waiting for PEAP authentication and DHCP");
+    if (configured_network_count() == 0) start_smartconfig();
     xEventGroupWaitBits(connection_events, WIFI_CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
 }

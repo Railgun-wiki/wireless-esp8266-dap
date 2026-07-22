@@ -296,8 +296,13 @@ pio run -e esp32s3_n16r8 -t menuconfig
 In `Wireless DAP configuration > Enterprise Wi-Fi (802.1X)`, set the SSID
 (netid), outer identity, username, and password. Copy the RADIUS server CA PEM
 to `certs/enterprise-ca.pem`, enable **Embed the enterprise CA certificate**,
-and set its path to that file. The PEM is ignored by Git. The firmware refuses
-to connect without a CA certificate and obtains its IPv4 address through DHCP.
+and set its path to that file. The PEM is ignored by Git; when omitted, the
+firmware connects without server-certificate validation and obtains IPv4 via DHCP.
+
+Connection priority is WPA2-PSK first, then PEAP/MSCHAPv2. ESPTouch SmartConfig
+starts only after every configured network has failed. A single WS2812 status LED
+uses GPIO48 by default: yellow while connecting, green after DHCP, and blue in
+SmartConfig mode. Both the LED and its GPIO are configurable in menuconfig.
 
 
 > We also provided sample firmware for quick evaluation. See [Releases](https://github.com/windowsair/wireless-esp8266-dap/releases)

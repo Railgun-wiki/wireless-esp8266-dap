@@ -3,6 +3,14 @@ menu "Wireless DAP configuration"
         bool "Enable the websocket dap feature"
 
     menu "Enterprise Wi-Fi (802.1X)"
+        config WLAN_PSK_SSID
+            string "Priority 1 WPA2-PSK SSID"
+            default ""
+
+        config WLAN_PSK_PASSWORD
+            string "Priority 1 WPA2-PSK password"
+            default ""
+
         config WLAN_EAP_SSID
             string "Enterprise Wi-Fi SSID (netid)"
             default ""
@@ -27,5 +35,20 @@ menu "Wireless DAP configuration"
             string "Path to CA PEM certificate"
             depends on WLAN_EAP_CA_CERT_EMBED
             default ""
+    endmenu
+
+    config WLAN_SMARTCONFIG_FALLBACK
+        bool "Start ESPTouch SmartConfig after all configured networks fail"
+        default y
+
+    menu "RGB status LED"
+        config RGB_STATUS_LED
+            bool "Enable WS2812 status LED"
+            default y
+
+        config RGB_STATUS_LED_GPIO
+            int "WS2812 data GPIO"
+            depends on RGB_STATUS_LED
+            default 48
     endmenu
 endmenu
