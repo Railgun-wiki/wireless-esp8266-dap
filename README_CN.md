@@ -53,7 +53,7 @@
 
 固件默认的WIFI SSID是`DAP`或者`OTA`，密码是`12345678`。
 
-你可以在[wifi_configuration.h](main/wifi_configuration.h)文件中添加多个无线接入点。
+ESP32-S3 会先尝试配置的 WPA2-PSK 网络，再尝试 PEAP/MSCHAPv2 网络。仅当所有已配置网络均明确拒绝认证时才启动 ESPTouch SmartConfig；普通断线会在当前网络上重连。
 
 你还可以在上面的配置文件中修改IP地址（但是我们更推荐你通过在路由器上绑定静态IP地址）。
 

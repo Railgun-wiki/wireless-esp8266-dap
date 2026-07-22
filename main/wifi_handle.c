@@ -113,17 +113,31 @@ static void schedule_reconnect(void)
     ESP_ERROR_CHECK(esp_timer_start_once(reconnect_timer, 1000U * 1000U));
 }
 
+static bool is_authentication_failure(wifi_err_reason_t reason)
+{
+    return reason == WIFI_REASON_AUTH_FAIL ||
+           reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+           reason == WIFI_REASON_HANDSHAKE_TIMEOUT ||
+           reason == WIFI_REASON_802_1X_AUTH_FAILED;
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
     if (event_id == WIFI_EVENT_STA_START && configured_network_count() > 0) {
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_connect());
     } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        const wifi_event_sta_disconnected_t *event = event_data;
         xEventGroupClearBits(connection_events, WIFI_CONNECTED_BIT);
         if (smartconfig_started) return;
-        if (++network_index < configured_network_count()) {
+        if (!is_authentication_failure(event->reason)) {
+            ESP_LOGW(TAG, "Wi-Fi disconnected (reason %d); retrying current network", event->reason);
+            schedule_reconnect();
+        } else if (++network_index < configured_network_count()) {
+            ESP_LOGW(TAG, "Wi-Fi authentication failed (reason %d); trying next configured network", event->reason);
             configure_current_network();
             schedule_reconnect();
         } else {
+            ESP_LOGW(TAG, "All configured networks rejected authentication (reason %d)", event->reason);
             start_smartconfig();
         }
     }

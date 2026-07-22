@@ -38,7 +38,7 @@ menu "Wireless DAP configuration"
     endmenu
 
     config WLAN_SMARTCONFIG_FALLBACK
-        bool "Start ESPTouch SmartConfig after all configured networks fail"
+        bool "Start ESPTouch SmartConfig after all configured networks reject authentication"
         default y
 
     menu "RGB status LED"
